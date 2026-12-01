@@ -48,6 +48,6 @@ Write everything except the English synonyms in Korean. Tag what is actually vis
 
 ## Files
 
-- `catalog.json` (written by the app): `{"packs": [{"id", "title", "icon", "dccons": [{"d", "alt", "img"}]}]}`.
+- `catalog.json` (written by the app): `{"packs": [{"id", "title", "icon", "active", "dccons": [{"d", "alt", "img"}]}]}`. `active` is false for packs the user switched off in 디시콘 설정; they are still searchable in the app, so tag them the same way.
 - `p_<pack>.json` (written by `submit` and by the PC userscript): `{"id", "title", "icon", "s": {"<d>": {"img", "alt", "t", "e", "k", "d", "m", "at"}}}`. `submit` only adds or replaces the entries it tagged, so it never removes other taggers' work. Manual edits from the app live in `edits.json` and always win over AI tags; never touch that file.
 - `work/` holds downloaded images and the current batch; it is safe to delete between batches.

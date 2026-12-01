@@ -3,9 +3,12 @@ package app.revanced.extension.dcinside.dcconsearch;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.text.InputType;
+import android.view.View;
 import android.util.TypedValue;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -40,6 +43,11 @@ final class SyncSettingsDialog {
         body.addView(Ui.label(ctx, "폴더"));
         EditText dir = Ui.field(ctx, NextcloudSync.folder(), NextcloudSync.DEFAULT_DIR, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         body.addView(dir);
+
+        body.addView(Ui.label(ctx, "길게 누르기 · 검색 결과"));
+        body.addView(longPressChoice(ctx, LongPress.search(), LongPress::setSearch));
+        body.addView(Ui.label(ctx, "길게 누르기 · 기본 디시콘 창"));
+        body.addView(longPressChoice(ctx, LongPress.grid(), LongPress::setGrid));
 
         TextView log = new TextView(ctx);
         log.setTextColor(Ui.secondaryText(ctx));
@@ -89,5 +97,31 @@ final class SyncSettingsDialog {
             });
         }));
         dialog.show();
+    }
+
+    private interface ModeSetter {
+        void set(int mode);
+    }
+
+    /** Two choices, saved as soon as one is picked: edit tags, or queue the left half of a 더블콘. */
+    private static RadioGroup longPressChoice(Context ctx, int current, ModeSetter setter) {
+        RadioGroup group = new RadioGroup(ctx);
+        group.setOrientation(RadioGroup.HORIZONTAL);
+        String[] labels = {"태그 편집", "더블콘 (왼쪽 콘)"};
+        int[] modes = {LongPress.EDIT_TAGS, LongPress.DOUBLE};
+        for (int i = 0; i < labels.length; i++) {
+            RadioButton b = new RadioButton(ctx);
+            b.setId(View.generateViewId());
+            b.setText(labels[i]);
+            b.setTextColor(Ui.text(ctx));
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            group.addView(b, new RadioGroup.LayoutParams(0, RadioGroup.LayoutParams.WRAP_CONTENT, 1));
+            if (modes[i] == current) b.setChecked(true);
+            int mode = modes[i];
+            b.setOnCheckedChangeListener((v, checked) -> {
+                if (checked) setter.set(mode);
+            });
+        }
+        return group;
     }
 }

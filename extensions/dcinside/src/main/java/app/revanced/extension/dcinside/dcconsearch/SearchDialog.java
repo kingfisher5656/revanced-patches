@@ -36,10 +36,12 @@ import app.revanced.extension.dcinside.patches.DcconSearchPatch;
 
 /**
  * Bottom sheet with a search box and a results grid, opened from the 🔍 button in the DCCon picker.
- * Tap a result to select it like the normal grid; long-press to edit its tags.
+ * Tap a result to select it like the normal grid. A long-press edits its tags or queues it as the left half of a
+ * 더블콘, depending on the setting; a queued DCCon stays queued while searching for the right half.
  */
 public final class SearchDialog {
     private static String lastQuery = "";
+    private static SearchDialog showing;
     private static final ExecutorService SEARCH_EXECUTOR = Executors.newSingleThreadExecutor();
 
     private final View picker;
@@ -51,6 +53,8 @@ public final class SearchDialog {
     private final TextView label;
     private final TextView empty;
     private final TextView status;
+    private final LinearLayout queuedBar;
+    private final ImageView queuedImage;
     private final ResultAdapter adapter = new ResultAdapter();
     private final Runnable runQuery = this::run;
     private volatile int searchSeq;
@@ -98,6 +102,24 @@ public final class SearchDialog {
         bar.addView(close, closeParams);
         root.addView(bar);
 
+        // The queued left half of a 더블콘
+        queuedBar = new LinearLayout(ctx);
+        queuedBar.setGravity(Gravity.CENTER_VERTICAL);
+        queuedBar.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 4), Ui.dp(ctx, 8), Ui.dp(ctx, 4));
+        queuedBar.setBackground(Ui.rounded(Ui.faint(ctx), Ui.dp(ctx, 8)));
+        queuedImage = new ImageView(ctx);
+        queuedImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        queuedBar.addView(queuedImage, new LinearLayout.LayoutParams(Ui.dp(ctx, 36), Ui.dp(ctx, 36)));
+        TextView queuedText = new TextView(ctx);
+        queuedText.setText("더블콘 왼쪽 선택됨 · 오른쪽 콘을 누르세요");
+        queuedText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        queuedText.setTextColor(Ui.text(ctx));
+        queuedText.setPadding(Ui.dp(ctx, 8), 0, 0, 0);
+        queuedBar.addView(queuedText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout.LayoutParams queuedParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        queuedParams.topMargin = Ui.dp(ctx, 6);
+        root.addView(queuedBar, queuedParams);
+
         // Recent searches
         chipScroll = new HorizontalScrollView(ctx);
         chipScroll.setHorizontalScrollBarEnabled(false);
@@ -122,7 +144,8 @@ public final class SearchDialog {
         grid.setOnItemClickListener((parent, view, position, id) -> send(adapter.getItem(position)));
         grid.setOnItemLongClickListener((parent, view, position, id) -> {
             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            editTags(adapter.getItem(position));
+            if (LongPress.search() == LongPress.DOUBLE) queueLeft(adapter.getItem(position));
+            else editTags(adapter.getItem(position));
             return true;
         });
         empty = new TextView(ctx);
@@ -153,6 +176,11 @@ public final class SearchDialog {
         root.addView(foot);
 
         dialog.setContentView(root);
+        dialog.setOnDismissListener(d -> {
+            if (showing == this) showing = null;
+            // Bring back the app's 더블콘 preview if it was cleared while searching.
+            DcconSearchPatch.restoreQueued(picker);
+        });
 
         input.setText(lastQuery);
         input.setSelection(lastQuery.length());
@@ -182,7 +210,14 @@ public final class SearchDialog {
         });
     }
 
+    /** True while a search sheet is open. */
+    public static boolean isShowing() {
+        return showing != null;
+    }
+
     private void open() {
+        showing = this;
+        updateQueued();
         dialog.show();
         Window w = dialog.getWindow();
         if (w != null) {
@@ -251,11 +286,15 @@ public final class SearchDialog {
         }
         chipScroll.setVisibility(chips.getChildCount() == 0 ? View.GONE : View.VISIBLE);
 
-        label.setText(searching ? "검색 결과 " + items.size() + "개 · 길게 누르면 태그 편집"
+        String longPress = LongPress.search() == LongPress.DOUBLE ? "길게 누르면 더블콘 왼쪽" : "길게 누르면 태그 편집";
+        label.setText(searching ? "검색 결과 " + items.size() + "개 · " + longPress
                 : items.isEmpty() ? "" : "최근 사용");
         label.setVisibility(label.getText().length() == 0 ? View.GONE : View.VISIBLE);
         empty.setText(searching ? "검색 결과가 없습니다."
-                : total > 0 ? "이미지 속 글자, 감정(기쁨·슬픔…), 상황(감사·사과…)으로 검색하세요.\n초성 검색도 됩니다 (예: ㅇㄱㅇㅇ).\n결과를 길게 누르면 태그를 고칠 수 있어요."
+                : total > 0 ? "이미지 속 글자, 감정(기쁨·슬픔…), 상황(감사·사과…)으로 검색하세요.\n초성 검색도 됩니다 (예: ㅇㄱㅇㅇ).\n"
+                        + (LongPress.search() == LongPress.DOUBLE
+                        ? "결과를 길게 누르면 더블콘 왼쪽으로, 다음에 누른 콘이 오른쪽이 됩니다."
+                        : "결과를 길게 누르면 태그를 고칠 수 있어요.")
                 : "디시콘 목록을 불러오는 중입니다…\n디시콘 창을 한 번 열어 두면 검색할 수 있어요.");
         adapter.set(items);
 
@@ -274,8 +313,24 @@ public final class SearchDialog {
     private void send(SearchIndex.Item it) {
         TagStore.recordQuery(input.getText().toString());
         dialog.dismiss();
-        // The picker's selection hook records it as recently used.
-        DcconSearchPatch.selectIcon(picker, it.dccon.icon);
+        // The picker's selection hook records it as recently used. With a queued left half this sends a 더블콘.
+        DcconSearchPatch.pick(picker, it.dccon.icon, false);
+    }
+
+    /**
+     * Queues the DCCon as the left half of a 더블콘 and closes the sheet so the app's preview shows it.
+     * Opening search again keeps it queued; the next DCCon tapped (in search or the grid) becomes the right half.
+     */
+    private void queueLeft(SearchIndex.Item it) {
+        TagStore.recordQuery(input.getText().toString());
+        dialog.dismiss();
+        DcconSearchPatch.pick(picker, it.dccon.icon, true);
+    }
+
+    private void updateQueued() {
+        Object left = DcconSearchPatch.queued(picker);
+        queuedBar.setVisibility(left == null ? View.GONE : View.VISIBLE);
+        if (left != null) DcconSearchPatch.loadImage(picker, queuedImage, DcconSearchPatch.iconImage(left));
     }
 
     private void editTags(SearchIndex.Item it) {
@@ -289,6 +344,33 @@ public final class SearchDialog {
             public void onSend() {
                 send(it);
             }
+        });
+    }
+
+    /**
+     * Opens the tag editor for a DCCon long-pressed in the picker's own grid.
+     */
+    public static void editTags(View picker, Object icon) {
+        Context ctx = picker.getContext();
+        String key = DcconSearchPatch.iconPackage(icon) + ":" + DcconSearchPatch.iconDetail(icon);
+        SEARCH_EXECUTOR.execute(() -> {
+            SearchIndex.Item it = SearchIndex.find(key);
+            NextcloudSync.MAIN.post(() -> {
+                if (it == null) {
+                    android.widget.Toast.makeText(ctx, "아직 검색 목록에 없는 디시콘입니다.", android.widget.Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                TagEditorDialog.show(ctx, picker, it, new TagEditorDialog.Callback() {
+                    @Override
+                    public void onChanged() {
+                    }
+
+                    @Override
+                    public void onSend() {
+                        DcconSearchPatch.pick(picker, icon, false);
+                    }
+                });
+            });
         });
     }
 

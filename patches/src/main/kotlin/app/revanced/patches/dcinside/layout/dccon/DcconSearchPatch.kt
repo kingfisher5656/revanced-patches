@@ -2,6 +2,7 @@ package app.revanced.patches.dcinside.layout.dccon
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
@@ -33,6 +34,8 @@ private const val EXTENSION_CLASS =
 private const val SEARCH_BUTTON_ID = "morphe_dccon_search_button"
 private const val SEARCH_ICON = "morphe_ic_dccon_search"
 private const val LOAD_IMAGE_HELPER = "morpheLoadDcconImage"
+private const val SELECT_HELPER = "morpheSelectDccon"
+private const val QUEUED_HELPER = "morpheQueuedDccon"
 
 private val dcconSearchResourcesPatch = resourcePatch {
     compatibleWith(COMPATIBILITY_DC_INSIDE)
@@ -97,10 +100,12 @@ private fun Document.addSearchButton() {
 val dcconSearchPatch = bytecodePatch(
     name = "DCCon search",
     description = "Adds a search button to the DCCon picker. DCCons are found by AI tags " +
-        "(text, emotion, situation) synced from the DCCon Tagger Nextcloud folder, and tags can be edited by long-pressing a result.",
+        "(text, emotion, situation) synced from the DCCon Tagger Nextcloud folder, and tags can be edited by long-pressing a result. " +
+        "Owned packs switched off in 디시콘 설정 are searchable and sendable too.",
 ) {
     compatibleWith(COMPATIBILITY_DC_INSIDE)
-    dependsOn(addExtensionPatch, dcconSearchResourcesPatch)
+    // The list-loading patch's interceptor hook lets search reach switched-off packs.
+    dependsOn(addExtensionPatch, dcconSearchResourcesPatch, fixDcconListLoadingPatch)
 
     execute {
         setExtensionIsPatchIncluded(EXTENSION_CLASS)
@@ -176,29 +181,98 @@ val dcconSearchPatch = bytecodePatch(
 
         // endregion
 
-        // region Selecting a DCCon: post the same event as a tap in the picker grid.
+        // region Selecting a DCCon: call the picker's own select method, as a grid tap (or long-press) does.
 
-        val gridLongPressReferences = DcconGridLongPressFingerprint.method.instructions
-            .mapNotNull { it.getReference<MethodReference>() }
-        val pickEventConstructor = gridLongPressReferences.first { it.isPickEventConstructor }
-        val postEvent = gridLongPressReferences.first { it.isEventBusPost }
-
-        if (pickEventConstructor.parameterTypes[0].toString() != iconType) {
-            throw PatchException("DCCon pick event does not take $iconType")
+        val selectMethod = DcconPickerSelectFingerprint.method
+        if (selectMethod.parameterTypes.first().toString() != iconType) {
+            throw PatchException("Unexpected DCCon picker select method ${selectMethod.smaliReference}")
         }
-
-        extension.replaceBody(
-            "selectIcon",
-            4,
+        pickerClass.addStaticHelper(
+            SELECT_HELPER,
+            listOf("Ljava/lang/Object;", "Z"),
+            "V",
             """
                 check-cast p1, $iconType
-                new-instance v0, ${pickEventConstructor.definingClass}
-                const/4 v1, 0x0
-                invoke-direct {v0, p1, v1}, ${pickEventConstructor.smaliReference}
-                invoke-virtual {p0}, Landroid/view/View;->getContext()Landroid/content/Context;
-                move-result-object v1
-                invoke-static {v1, v0}, ${postEvent.smaliReference}
+                invoke-direct {p0, p1, p2}, ${selectMethod.smaliReference}
                 return-void
+            """.trimIndent(),
+        )
+        extension.replaceBody(
+            "selectIcon",
+            3,
+            """
+                check-cast p0, ${pickerClass.type}
+                invoke-static {p0, p1, p2}, ${pickerClass.type}->$SELECT_HELPER(${pickerClass.type}Ljava/lang/Object;Z)V
+                return-void
+            """.trimIndent(),
+        )
+
+        // The DCCon queued by a long-press (the left half of a 더블콘), which the next tap combines with.
+        val setQueued = pickerClass.methods.singleOrNull {
+            it.name == "setDcconOnDetail" && it.parameterTypes.size == 1 && it.parameterTypes[0].toString() == iconType
+        } ?: throw PatchException("Could not find setDcconOnDetail in ${pickerClass.type}")
+        val queuedField = setQueued.instructions.firstNotNullOfOrNull { instruction ->
+            instruction.takeIf { it.opcode == Opcode.IPUT_OBJECT }?.getReference<FieldReference>()
+        } ?: throw PatchException("Could not find the queued DCCon field")
+        pickerClass.addStaticHelper(
+            QUEUED_HELPER,
+            listOf(),
+            "Ljava/lang/Object;",
+            """
+                iget-object v0, p0, ${queuedField.smaliReference}
+                return-object v0
+            """.trimIndent(),
+            registers = 2,
+        )
+        extension.replaceBody(
+            "queuedIcon",
+            2,
+            """
+                check-cast p0, ${pickerClass.type}
+                invoke-static {p0}, ${pickerClass.type}->$QUEUED_HELPER(${pickerClass.type})Ljava/lang/Object;
+                move-result-object v0
+                return-object v0
+            """.trimIndent(),
+        )
+        setQueued.addInstruction(
+            0,
+            "invoke-static {p0, p1}, $EXTENSION_CLASS->onQueuedChanged(Landroid/view/View;Ljava/lang/Object;)V",
+        )
+
+        // endregion
+
+        // region Creating a DCCon object for a switched-off pack: DcConIcon(detail, package, title, image, fav).
+
+        val iconConstructor = mutableClassDefBy(iconType).methods.singleOrNull {
+            it.name == "<init>" &&
+                it.parameterTypes.map { type -> type.toString() } ==
+                listOf("J", "J", "Ljava/lang/String;", "Ljava/lang/String;", "I")
+        } ?: throw PatchException("Could not find the DCCon icon constructor in $iconType")
+        if (iconConstructor.accessFlags and AccessFlags.PUBLIC.value == 0) {
+            iconConstructor.accessFlags = iconConstructor.accessFlags and
+                (AccessFlags.PRIVATE.value or AccessFlags.PROTECTED.value).inv() or AccessFlags.PUBLIC.value
+        }
+        // The constructor's fields must match the toString order the bridges above read.
+        val constructorFields = iconConstructor.instructions
+            .filter { it.opcode == Opcode.IPUT_WIDE }
+            .mapNotNull { it.getReference<FieldReference>() }
+        if (constructorFields.map { it.name } != listOf(iconDetail.name, iconPackage.name)) {
+            throw PatchException("Unexpected DCCon icon constructor field order: $constructorFields")
+        }
+
+        // 8 locals for invoke-direct/range, then the parameters (detail J, package J, title, image).
+        extension.replaceBody(
+            "newIcon",
+            14,
+            """
+                new-instance v0, $iconType
+                move-wide v1, p0
+                move-wide v3, p2
+                move-object v5, p4
+                move-object v6, p5
+                const/4 v7, 0x0
+                invoke-direct/range {v0 .. v7}, $iconType-><init>(JJLjava/lang/String;Ljava/lang/String;I)V
+                return-object v0
             """.trimIndent(),
         )
 
@@ -225,15 +299,18 @@ val dcconSearchPatch = bytecodePatch(
             "invoke-static {p1}, $EXTENSION_CLASS->onDcconData(Ljava/lang/Object;)V",
         )
 
-        DcconPickerSelectFingerprint.method.apply {
-            if (parameterTypes.first().toString() != iconType) {
-                throw PatchException("Unexpected DCCon picker select method ${smaliReference}")
-            }
-            addInstruction(
-                0,
-                "invoke-static {p1, p2}, $EXTENSION_CLASS->onIconSelected(Ljava/lang/Object;Z)V",
-            )
-        }
+        // A long-press can open the tag editor instead of queuing a 더블콘, depending on the setting.
+        selectMethod.addInstructionsWithLabels(
+            0,
+            """
+                invoke-static {p0, p1, p2}, $EXTENSION_CLASS->onIconSelected(Landroid/view/View;Ljava/lang/Object;Z)Z
+                move-result v0
+                if-eqz v0, :original
+                return-void
+                :original
+                nop
+            """.trimIndent(),
+        )
 
         // endregion
     }
@@ -260,6 +337,32 @@ private fun getWide(type: String, field: FieldReference) =
         iget-wide v0, p0, ${field.smaliReference}
         return-wide v0
     """.trimIndent()
+
+/**
+ * Adds a public static method taking this class's instance plus [parameters], so the extension can reach private members.
+ */
+private fun MutableClass.addStaticHelper(
+    name: String,
+    parameters: List<String>,
+    returnType: String,
+    smali: String,
+    registers: Int = parameters.size + 1,
+) {
+    methods.add(
+        ImmutableMethod(
+            type,
+            name,
+            (listOf(type) + parameters).map { ImmutableMethodParameter(it, null, null) },
+            returnType,
+            AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
+            null,
+            null,
+            MutableMethodImplementation(registers),
+        ).toMutable().apply {
+            addInstructions(0, smali)
+        }
+    )
+}
 
 /**
  * Replaces an extension stub method with new code, with room for [registers] registers (including parameters).

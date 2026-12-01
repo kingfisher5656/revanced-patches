@@ -1,10 +1,7 @@
 package app.revanced.patches.dcinside.layout.dccon
 
 import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.util.getReference
 import com.android.tools.smali.dexlib2.AccessFlags
-import com.android.tools.smali.dexlib2.Opcode
-import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 
 internal const val DCCON_PICKER_CLASS = "Lcom/dcinside/app/view/dccon/DcConPickerView;"
 
@@ -63,31 +60,3 @@ internal object DcconPickerSelectFingerprint : Fingerprint(
     parameters = listOf("L", "Z"),
     returnType = "V",
 )
-
-// Grid item long-press: posts DcconPickEvent(dccon, true) on the context event bus.
-internal object DcconGridLongPressFingerprint : Fingerprint(
-    definingClass = "Lcom/dcinside/app/view/dccon/",
-    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
-    parameters = listOf("Landroid/view/View;"),
-    returnType = "V",
-    custom = custom@{ method, _ ->
-        val instructions = method.implementation?.instructions ?: return@custom false
-        val references = instructions.mapNotNull { it.getReference<MethodReference>() }
-
-        references.any { it.definingClass == "Landroid/view/View;" && it.name == "getTag" } &&
-            references.any { it.isPickEventConstructor } &&
-            instructions.any {
-                it.opcode == Opcode.INVOKE_STATIC && it.getReference<MethodReference>()?.isEventBusPost == true
-            }
-    },
-)
-
-internal val MethodReference.isPickEventConstructor: Boolean
-    get() = name == "<init>" &&
-        parameterTypes.size == 2 &&
-        parameterTypes[0].startsWith("L") &&
-        parameterTypes[1].toString() == "Z"
-
-internal val MethodReference.isEventBusPost: Boolean
-    get() = returnType == "V" &&
-        parameterTypes.map { it.toString() } == listOf("Landroid/content/Context;", "Ljava/lang/Object;")

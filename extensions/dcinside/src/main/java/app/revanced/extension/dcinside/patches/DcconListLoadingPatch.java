@@ -9,6 +9,7 @@ import org.json.JSONObject;
 import java.io.IOException;
 
 import app.morphe.extension.shared.Utils;
+import app.revanced.extension.dcinside.dcconsearch.OwnedPacks;
 import okhttp3.FormBody;
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
@@ -43,6 +44,7 @@ public final class DcconListLoadingPatch {
      * Injection point: replaces chain.proceed(request) at the end of the app's OkHttp interceptor.
      */
     public static Response proceed(Interceptor.Chain chain, Request request) throws IOException {
+        OwnedPacks.capture(request);
         FormBody form = unpagedListForm(request);
         if (form == null) return chain.proceed(request);
 

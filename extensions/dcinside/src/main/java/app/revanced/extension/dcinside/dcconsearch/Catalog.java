@@ -4,6 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -11,18 +12,26 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The DCCons the user owns, as last loaded by the app's DCCon picker.
+ * The DCCons the user owns: the active packs as last loaded by the app's DCCon picker,
+ * followed by the switched-off packs found by {@link OwnedPacks}.
  */
 public final class Catalog {
     public static final class Pack {
         public final long id;
         public final String title;
         public final String image;
+        /** False for an owned pack that is switched off in 디시콘 설정 (not shown in the picker). */
+        public final boolean active;
 
         public Pack(long id, String title, String image) {
+            this(id, title, image, true);
+        }
+
+        public Pack(long id, String title, String image, boolean active) {
             this.id = id;
             this.title = title == null ? "" : title;
             this.image = image == null ? "" : image;
+            this.active = active;
         }
     }
 
@@ -48,6 +57,11 @@ public final class Catalog {
         }
     }
 
+    private static List<Pack> activePacks = Collections.emptyList();
+    private static List<Dccon> activeDccons = Collections.emptyList();
+    private static List<Pack> inactivePacks = Collections.emptyList();
+    private static List<Dccon> inactiveDccons = Collections.emptyList();
+
     private static volatile List<Pack> packs = Collections.emptyList();
     private static volatile List<Dccon> dccons = Collections.emptyList();
     private static volatile Map<Long, Pack> packById = Collections.emptyMap();
@@ -56,11 +70,45 @@ public final class Catalog {
     private Catalog() {
     }
 
-    public static void set(List<Pack> newPacks, List<Dccon> newDccons) {
+    /** The picker's (active) packs and DCCons. */
+    public static synchronized void set(List<Pack> newPacks, List<Dccon> newDccons) {
+        activePacks = new ArrayList<>(newPacks);
+        activeDccons = new ArrayList<>(newDccons);
+        rebuild();
+    }
+
+    /** Owned packs that are switched off, with DCCons the app can still send. */
+    public static synchronized void setInactive(List<Pack> newPacks, List<Dccon> newDccons) {
+        inactivePacks = new ArrayList<>(newPacks);
+        inactiveDccons = new ArrayList<>(newDccons);
+        rebuild();
+    }
+
+    /** The picker's packs and DCCons, for remembering their DCCon numbers. */
+    static synchronized List<Pack> activePacks() {
+        return new ArrayList<>(activePacks);
+    }
+
+    static synchronized List<Dccon> activeDccons() {
+        return new ArrayList<>(activeDccons);
+    }
+
+    private static void rebuild() {
         Map<Long, Pack> byId = new HashMap<>();
-        for (Pack p : newPacks) byId.put(p.id, p);
-        packs = Collections.unmodifiableList(newPacks);
-        dccons = Collections.unmodifiableList(newDccons);
+        List<Pack> allPacks = new ArrayList<>(activePacks);
+        List<Dccon> allDccons = new ArrayList<>(activeDccons);
+        for (Pack p : activePacks) byId.put(p.id, p);
+        for (Pack p : inactivePacks) {
+            if (byId.containsKey(p.id)) continue;  // Switched on since the last refresh.
+            byId.put(p.id, p);
+            allPacks.add(p);
+        }
+        for (Dccon d : inactiveDccons) {
+            Pack p = byId.get(d.pack);
+            if (p != null && !p.active) allDccons.add(d);
+        }
+        packs = Collections.unmodifiableList(allPacks);
+        dccons = Collections.unmodifiableList(allDccons);
         packById = byId;
         version++;
     }
@@ -83,7 +131,7 @@ public final class Catalog {
 
     /**
      * The owned packs and their DCCons for catalog.json, which agent taggers read:
-     * [{id, title, icon, dccons: [{d, alt, img}]}] in the picker's order.
+     * [{id, title, icon, active, dccons: [{d, alt, img}]}]: the picker's packs in its order, then switched-off packs.
      */
     public static JSONArray toJson() throws JSONException {
         Map<Long, JSONArray> byPack = new LinkedHashMap<>();
@@ -102,6 +150,7 @@ public final class Catalog {
                     .put("id", String.valueOf(p.id))
                     .put("title", p.title)
                     .put("icon", p.image)
+                    .put("active", p.active)
                     .put("dccons", list == null ? new JSONArray() : list));
         }
         return out;
