@@ -73,7 +73,7 @@ fun main(args: Array<String>) {
     workDir.deleteRecursively()
 }
 
-private fun Patch<*>.isCompatibleWith(packageName: String): Boolean {
+private fun Patch.isCompatibleWith(packageName: String): Boolean {
     val packages = compatibility?.map { it.packageName }
     return packages == null || packages.any { it == null || it == packageName }
 }
