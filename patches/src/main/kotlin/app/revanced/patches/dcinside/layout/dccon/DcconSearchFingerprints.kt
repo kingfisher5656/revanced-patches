@@ -46,6 +46,14 @@ internal object DcconListResponseFingerprint : Fingerprint(
     },
 )
 
+// The app's OkHttp interceptor, which sets per-request headers and timeouts and then proceeds.
+internal object ApiInterceptorFingerprint : Fingerprint(
+    name = "intercept",
+    parameters = listOf("Lokhttp3/Interceptor\$Chain;"),
+    returnType = "Lokhttp3/Response;",
+    strings = listOf("dcinside.app", "/voice/download"),
+)
+
 internal object DcconPickerConstructorFingerprint : Fingerprint(
     definingClass = DCCON_PICKER_CLASS,
     name = "<init>",

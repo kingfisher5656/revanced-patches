@@ -22,6 +22,7 @@ import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
 import com.android.tools.smali.dexlib2.iface.Method
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
@@ -104,8 +105,7 @@ val dcconSearchPatch = bytecodePatch(
         "Owned packs switched off in 디시콘 설정 are searchable and sendable too.",
 ) {
     compatibleWith(COMPATIBILITY_DC_INSIDE)
-    // The list-loading patch's API interceptor hook gives search the auth it needs to fetch every owned pack.
-    dependsOn(addExtensionPatch, dcconSearchResourcesPatch, fixDcconListLoadingPatch)
+    dependsOn(addExtensionPatch, dcconSearchResourcesPatch)
 
     execute {
         setExtensionIsPatchIncluded(EXTENSION_CLASS)
@@ -306,6 +306,23 @@ val dcconSearchPatch = bytecodePatch(
                 insertIndex,
                 // Range form: the constructor has more than 16 registers, so p0 may not fit a plain invoke.
                 "invoke-static/range {p0 .. p0}, $EXTENSION_CLASS->onPickerCreated(Landroid/view/View;)V",
+            )
+        }
+
+        // The app's DCCon API requests carry the auth and headers OwnedPacks needs to fetch every owned pack.
+        ApiInterceptorFingerprint.method.apply {
+            val proceedIndex = instructions.indexOfFirst {
+                it.opcode == Opcode.INVOKE_INTERFACE && it.getReference<MethodReference>()?.let { reference ->
+                    reference.definingClass == "Lokhttp3/Interceptor\$Chain;" && reference.name == "proceed"
+                } == true
+            }
+            if (proceedIndex < 0) throw PatchException("Could not find proceed in the API interceptor")
+
+            // chain.proceed(request): hand the request to the extension first.
+            val request = (instructions[proceedIndex] as FiveRegisterInstruction).registerD
+            addInstruction(
+                proceedIndex,
+                "invoke-static {v$request}, $EXTENSION_CLASS->onApiRequest(Lokhttp3/Request;)V",
             )
         }
 

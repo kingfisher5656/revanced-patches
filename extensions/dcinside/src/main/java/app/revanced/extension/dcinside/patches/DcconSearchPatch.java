@@ -16,11 +16,13 @@ import app.revanced.extension.dcinside.dcconsearch.OwnedPacks;
 import app.revanced.extension.dcinside.dcconsearch.SearchDialog;
 import app.revanced.extension.dcinside.dcconsearch.TagStore;
 import app.revanced.extension.dcinside.helper.ResourceHelper;
+import okhttp3.Request;
 
 /**
  * DCCon search with AI tags (the app side of the DCCon Tagger userscript).
  * <p>
- * The patch calls {@link #onPickerCreated} from the DCCon picker constructor,
+ * The patch calls {@link #onApiRequest} from the app's API interceptor,
+ * {@link #onPickerCreated} from the DCCon picker constructor,
  * {@link #onDcconData} whenever the app receives the owned DCCon list and
  * {@link #onIconSelected} when a DCCon is tapped or long-pressed, and {@link #onQueuedChanged} when the picker's
  * queued 더블콘 half changes.
@@ -68,6 +70,13 @@ public final class DcconSearchPatch {
         } catch (Throwable ex) {
             Log.e(TAG, "onPickerCreated failure", ex);
         }
+    }
+
+    /**
+     * Injection point: the app's OkHttp interceptor, right before it sends a request.
+     */
+    public static void onApiRequest(Request request) {
+        OwnedPacks.capture(request);
     }
 
     /**
