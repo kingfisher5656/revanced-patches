@@ -19,9 +19,9 @@ private const val EXTENSION_CLASS =
     "Lapp/revanced/extension/dcinside/patches/DcconListLoadingPatch;"
 
 // The app's OkHttp interceptor, which sets per-request headers and timeouts and then proceeds.
+// No access flags: the method is PUBLIC in 5.3.20 and PUBLIC FINAL in 5.3.30.
 internal object ApiInterceptorFingerprint : Fingerprint(
     name = "intercept",
-    accessFlags = listOf(AccessFlags.PUBLIC),
     parameters = listOf("Lokhttp3/Interceptor\$Chain;"),
     returnType = "Lokhttp3/Response;",
     strings = listOf("dcinside.app", "/voice/download"),
