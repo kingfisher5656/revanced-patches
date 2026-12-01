@@ -61,7 +61,7 @@ public final class DcconSearchPatch {
                 button.setOnClickListener(v -> SearchDialog.show(picker));
             }
             // The app can load the DCCon list before any picker exists, while these were not set up yet.
-            if (!Catalog.packs().isEmpty()) {
+            if (Catalog.hasPickerData()) {
                 NextcloudSync.exportCatalogAsync();
                 OwnedPacks.refreshAsync();
             }

@@ -89,6 +89,11 @@ public final class Catalog {
         rebuild();
     }
 
+    /** True once the app delivered its owned DCCon list in this process. */
+    public static synchronized boolean hasPickerData() {
+        return !activePacks.isEmpty();
+    }
+
     /** The picker's packs and DCCons, for remembering their DCCon numbers. */
     static synchronized List<Pack> activePacks() {
         return new ArrayList<>(activePacks);
@@ -140,7 +145,7 @@ public final class Catalog {
      * The owned packs and their DCCons for catalog.json, which agent taggers read:
      * [{id, title, icon, active, dccons: [{d, alt, img}]}]: the picker's packs in its order, then switched-off packs.
      */
-    public static JSONArray toJson() throws JSONException {
+    public static synchronized JSONArray toJson() throws JSONException {
         Map<Long, JSONArray> byPack = new LinkedHashMap<>();
         for (Dccon d : dccons) {
             JSONArray list = byPack.get(d.pack);

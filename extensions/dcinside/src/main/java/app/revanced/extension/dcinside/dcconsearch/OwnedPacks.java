@@ -131,9 +131,11 @@ public final class OwnedPacks {
         }
         EXECUTOR.execute(() -> {
             try {
-                refresh();
-                synchronized (OwnedPacks.class) {
-                    lastRefresh = System.currentTimeMillis();
+                // Only a complete refresh starts the waiting time; otherwise the next picker open tries again.
+                if (refresh()) {
+                    synchronized (OwnedPacks.class) {
+                        lastRefresh = System.currentTimeMillis();
+                    }
                 }
             } catch (Throwable ex) {
                 Log.e(TAG, "Refreshing owned DCCon packs failed", ex);
@@ -143,11 +145,14 @@ public final class OwnedPacks {
         });
     }
 
-    private static void refresh() throws IOException, JSONException {
+    /**
+     * @return True if every owned pack is cached now.
+     */
+    private static boolean refresh() throws IOException, JSONException {
         Template t = template;
         if (t == null) {
             Log.w(TAG, "No DCCon tab request seen yet");
-            return;
+            return false;
         }
 
         restoreIfPending(t);
@@ -164,16 +169,33 @@ public final class OwnedPacks {
         addAll(owned, activeList);
         addAll(owned, inactiveList);
         int fetched = 0;
+        int failed = 0;
         for (JSONObject p : owned) {
             String id = p.optString("package_idx");
             if (id.isEmpty() || cache.has(id)) continue;
-            cache.put(id, packJson(p.optString("title"), p.optString("img"), fetchPack(t, id)));
+            try {
+                cache.put(id, packJson(p.optString("title"), p.optString("img"), fetchPack(t, id)));
+            } catch (IOException | JSONException ex) {
+                // Not cached, so it is tried again on the next refresh; the other packs still go ahead.
+                Log.w(TAG, "Fetching DCCon pack " + id + " failed", ex);
+                failed++;
+                continue;
+            }
             // Save as we go, so an interrupted first run doesn't start over.
             if (++fetched % 20 == 0) writeCache(cache);
         }
-        if (fetched > 0) Log.i(TAG, "Fetched the DCCons of " + fetched + " packs");
-        writeCache(cache);
-        publish(owned, cache);
+        if (fetched > 0 || failed > 0) Log.i(TAG, "Fetched the DCCons of " + fetched + " packs, " + failed + " failed");
+        // Only owned packs, in the server's order: packs the account no longer owns would otherwise come back on the
+        // next start, and the same order there publishes the same catalog, which then isn't uploaded again.
+        JSONObject ordered = new JSONObject();
+        for (JSONObject p : owned) {
+            String id = p.optString("package_idx");
+            JSONObject cached = cache.optJSONObject(id);
+            if (cached != null) ordered.put(id, cached);
+        }
+        writeCache(ordered);
+        publish(owned, ordered);
+        return failed == 0;
     }
 
     /**
@@ -194,20 +216,23 @@ public final class OwnedPacks {
 
     /**
      * The DCCons of one owned pack, from api/dccon/tab-item: {"list": [[{detail_idx, package_idx, title, img}]]}.
-     * A pack the server returns nothing for (expired, for example) is cached empty so it isn't fetched again.
+     * A pack whose list comes back empty (expired, for example) is cached empty so it isn't fetched again.
      */
     private static JSONArray fetchPack(Template t, String pack) throws IOException, JSONException {
         HttpUrl url = t.tabItem.newBuilder().addQueryParameter("package_idx", pack).build();
         JSONObject json = new JSONObject(call(new Request.Builder().url(url).headers(t.headers)
                 .post(new FormBody.Builder().build()).build(), "tab-item " + pack));
-        JSONArray out = new JSONArray();
         JSONArray lists = json.optJSONArray("list");
+        // An error answer such as {"result":false} has no list; don't cache it as an empty pack.
+        if (lists == null) throw new IOException("tab-item " + pack + ": " + json);
+        JSONArray out = new JSONArray();
         for (int i = 0; lists != null && i < lists.length(); i++) {
             JSONArray icons = lists.optJSONArray(i);
             for (int j = 0; icons != null && j < icons.length(); j++) {
                 JSONObject d = icons.getJSONObject(j);
-                if (!pack.equals(d.optString("package_idx"))) continue;
-                out.put(dcconJson(d.optLong("detail_idx"), d.optString("title"), d.optString("img")));
+                long detail = d.optLong("detail_idx");
+                if (!pack.equals(d.optString("package_idx")) || detail <= 0) continue;
+                out.put(dcconJson(detail, d.optString("title"), d.optString("img")));
             }
         }
         return out;
@@ -274,7 +299,10 @@ public final class OwnedPacks {
             long pack = Long.parseLong(id);
             JSONObject p = info.get(id);
             String title = p != null ? p.optString("title") : cached.optString("title");
-            String icon = p != null ? p.optString("img") : cached.optString("icon");
+            // The server signs image URLs per request, so a fresh one would change the catalog (and re-upload it)
+            // on every refresh. The cached one stays valid.
+            String icon = !cached.optString("icon").isEmpty() ? cached.optString("icon")
+                    : p != null ? p.optString("img") : "";
             packs.add(new Catalog.Pack(pack, title, icon, false));
             JSONArray list = cached.optJSONArray("dccons");
             for (int i = 0; list != null && i < list.length(); i++) {
