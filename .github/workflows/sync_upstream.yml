@@ -31,7 +31,7 @@ jobs:
 
       - name: Merge upstream main
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -48,8 +48,8 @@ jobs:
               echo "Merged upstream changes into main."
               exit 0
             fi
-            # Most likely upstream changed a workflow file and no SYNC_TOKEN is set.
-            msg="Upstream merged cleanly but the push to main was rejected, most likely because upstream changed a file under .github/workflows, which the default Actions token may not push. Merge locally with 'git merge upstream/main' and push, or add a SYNC_TOKEN secret with the workflow scope."
+            # Often because upstream changed a workflow file and no SYNC_TOKEN is set; git's output above has the reason.
+            msg="Upstream merged cleanly but the push to main was rejected (see git's message above). If upstream changed a file under .github/workflows, the default Actions token may not push it: merge locally with 'git merge upstream/main' and push, or add a SYNC_TOKEN secret with the workflow scope."
             echo "::error title=Upstream sync needs a manual push::$msg"
             echo "$msg" >> "$GITHUB_STEP_SUMMARY"
             exit 1
@@ -57,8 +57,16 @@ jobs:
 
           git merge --abort
           branch="upstream-sync/$(date -u +%Y-%m-%d)"
-          git push --force origin "upstream/main:refs/heads/$branch"
-          gh pr create --base main --head "$branch" \
+          # Never overwrite a sync branch that may already hold conflict resolutions.
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "$branch already exists; leaving it alone."
+          else
+            git push origin "upstream/main:refs/heads/$branch"
+          fi
+          if [ -n "$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state open --json number --jq '.[].number')" ]; then
+            echo "A pull request for $branch is already open."
+            exit 0
+          fi
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
             --title "Merge upstream changes ($(date -u +%Y-%m-%d))" \
-            --body "Upstream's main conflicts with this fork's changes, so it could not be merged automatically. Resolve the conflicts in this pull request (or locally with \`git merge upstream/main\`), then merge it." \
-            || echo "A pull request for upstream changes is already open."
+            --body "Upstream's main conflicts with this fork's changes, so it could not be merged automatically. Resolve the conflicts in this pull request (or locally with \`git merge upstream/main\`), then merge it."
