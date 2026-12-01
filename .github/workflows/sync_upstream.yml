@@ -1,6 +1,10 @@
 # Keeps this fork's main up to date with AmpleReVanced/revanced-patches (their releases land on main).
 # A clean merge is pushed to main directly. If the merge conflicts, upstream's main is pushed to an
 # upstream-sync/<date> branch and a pull request is opened, so the conflict can be resolved on GitHub.
+#
+# GitHub never lets the default Actions token push changes to .github/workflows. When upstream touches a
+# workflow, the push is rejected; set a SYNC_TOKEN secret (a personal access token with the repo and
+# workflow scopes) to let the sync push those too. Without it, the run fails with a note asking for a manual merge.
 
 name: Sync with upstream
 
@@ -23,6 +27,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
 
       - name: Merge upstream main
         env:
@@ -39,9 +44,15 @@ jobs:
           fi
 
           if git merge --no-edit -m "chore: Merge upstream main" upstream/main; then
-            git push origin main
-            echo "Merged upstream changes into main."
-            exit 0
+            if git push origin main; then
+              echo "Merged upstream changes into main."
+              exit 0
+            fi
+            # Most likely upstream changed a workflow file and no SYNC_TOKEN is set.
+            msg="Upstream merged cleanly but the push to main was rejected, most likely because upstream changed a file under .github/workflows, which the default Actions token may not push. Merge locally with 'git merge upstream/main' and push, or add a SYNC_TOKEN secret with the workflow scope."
+            echo "::error title=Upstream sync needs a manual push::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
 
           git merge --abort
