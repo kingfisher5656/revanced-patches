@@ -27,7 +27,7 @@ internal object ApiInterceptorFingerprint : Fingerprint(
     strings = listOf("dcinside.app", "/voice/download"),
 )
 
-// DcconListUtil: the onErrorReturn of the owned DCCon list request, which returns CoreDcconData(emptyList(), emptyList()).
+// DcconListUtil (5.3.20): the onErrorReturn of the owned DCCon list request, which returns CoreDcconData(emptyList(), emptyList()).
 internal object DcconListFallbackFingerprint : Fingerprint(
     accessFlags = listOf(AccessFlags.PRIVATE, AccessFlags.STATIC, AccessFlags.FINAL),
     parameters = listOf("Ljava/lang/Throwable;"),
@@ -72,10 +72,9 @@ val fixDcconListLoadingPatch = bytecodePatch(
             )
         }
 
-        DcconListFallbackFingerprint.method.apply {
-            if (returnType != CoreDcconDataConstructorFingerprint.method.definingClass) {
-                throw PatchException("Unexpected DCCon list fallback $definingClass->$name returning $returnType")
-            }
+        // 5.3.20's RxJava list loader replaced a failed load with an empty list; show the error instead.
+        // 5.3.30 loads the picker per tab (api/dccon/tab) and has no such fallback, so there is nothing to hook.
+        DcconListFallbackFingerprint.methodOrNull?.apply {
             addInstruction(
                 0,
                 "invoke-static {p0}, $EXTENSION_CLASS->onListFailed(Ljava/lang/Throwable;)V",

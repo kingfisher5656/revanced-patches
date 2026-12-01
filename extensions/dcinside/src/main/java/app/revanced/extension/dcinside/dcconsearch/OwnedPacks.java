@@ -14,11 +14,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -33,26 +31,22 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 /**
- * Makes DCCons from owned packs that are switched off in 디시콘 설정 searchable and sendable.
+ * Keeps the DCCons of every owned pack searchable and sendable, including packs switched off in 디시콘 설정.
  * <p>
- * The picker only receives the active packs. The server lists every owned pack (dccon.php type=setting) and
- * accepts type=insert for a DCCon of any owned pack, but the per-account DCCon numbers (detail_idx) that insert
- * needs are only in the active list (type=list). So for packs never seen active, this class switches them on in
- * batches of up to {@link #MAX_ACTIVE} with type=setting_save, reads type=list, and saves the user's own selection
- * back. The selection is written to preferences first, so an interrupted batch is undone on the next run.
- * DCCon numbers don't change, so each pack is looked up once and cached in {@link #CACHE_FILE}.
+ * DCInside 5.3.30 loads the picker one tab at a time (api/dccon/tab, then api/dccon/tab-item per pack), so the
+ * picker only ever holds the DCCons of the tabs the user opened. This class lists every owned pack with
+ * dccon.php type=setting, fetches the DCCons of each pack it hasn't cached with api/dccon/tab-item (which also
+ * answers for switched-off packs), and caches them in {@link #CACHE_FILE}. DCCon numbers don't change, so each
+ * pack is fetched once.
  * <p>
- * Requests reuse app_id and user_id from the app's own last DCCon list request ({@link #capture}).
+ * Requests reuse app_id, user_id and the headers of the app's own last DCCon tab request ({@link #capture}).
  */
 public final class OwnedPacks {
     private static final String TAG = "DcconOwnedPacks";
     private static final String CACHE_FILE = "dccon_owned_packs.json";
     private static final String PREFS = "dccon_owned_packs";
     private static final String PREF_RESTORE = "restoreSelection";
-    /** The most packs the server lets be active at once. */
-    private static final int MAX_ACTIVE = 150;
     private static final long REFRESH_INTERVAL_MS = TimeUnit.MINUTES.toMillis(30);
-    private static final int MAX_LIST_PAGES = 30;
 
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
@@ -61,18 +55,19 @@ public final class OwnedPacks {
             .build();
 
     private static final class Template {
-        final HttpUrl url;
+        /** api/dccon.php. */
+        final HttpUrl dcconApi;
+        /** api/dccon/tab-item with app_id and user_id. */
+        final HttpUrl tabItem;
         final Headers headers;
         /** app_id and user_id. */
         final Map<String, String> auth;
-        /** Other fields of the app's list request, such as chk_bigdccon. */
-        final Map<String, String> listExtras;
 
-        Template(HttpUrl url, Headers headers, Map<String, String> auth, Map<String, String> listExtras) {
-            this.url = url;
+        Template(HttpUrl dcconApi, HttpUrl tabItem, Headers headers, Map<String, String> auth) {
+            this.dcconApi = dcconApi;
+            this.tabItem = tabItem;
             this.headers = headers;
             this.auth = auth;
-            this.listExtras = listExtras;
         }
     }
 
@@ -101,23 +96,24 @@ public final class OwnedPacks {
     }
 
     /**
-     * Called from the app's API interceptor with every request. Keeps the owned DCCon list request as a template.
+     * Called from the app's API interceptor with every request. Keeps the auth and headers of the DCCon tab requests.
      */
     public static void capture(Request request) {
         try {
-            if (!"/api/dccon.php".equals(request.url().encodedPath()) || !(request.body() instanceof FormBody)) return;
-            FormBody form = (FormBody) request.body();
-            if (!"list".equals(value(form, "type"))) return;
+            HttpUrl url = request.url();
+            String path = url.encodedPath();
+            if (!path.equals("/api/dccon/tab") && !path.equals("/api/dccon/tab-item")) return;
+            String appId = url.queryParameter("app_id");
+            String userId = url.queryParameter("user_id");
+            if (appId == null || userId == null) return;
 
             Map<String, String> auth = new LinkedHashMap<>();
-            Map<String, String> extras = new LinkedHashMap<>();
-            for (int i = 0; i < form.size(); i++) {
-                String name = form.name(i);
-                if (name.equals("app_id") || name.equals("user_id")) auth.put(name, form.value(i));
-                else if (!name.equals("type") && !name.equals("page")) extras.put(name, form.value(i));
-            }
-            if (!auth.containsKey("app_id")) return;
-            template = new Template(request.url(), request.headers(), auth, extras);
+            auth.put("app_id", appId);
+            auth.put("user_id", userId);
+            HttpUrl tabItem = url.newBuilder().encodedPath("/api/dccon/tab-item").query(null)
+                    .addQueryParameter("app_id", appId).addQueryParameter("user_id", userId).build();
+            HttpUrl dcconApi = url.newBuilder().encodedPath("/api/dccon.php").query(null).build();
+            template = new Template(dcconApi, tabItem, request.headers(), auth);
         } catch (Throwable ex) {
             Log.e(TAG, "capture failure", ex);
         }
@@ -150,28 +146,34 @@ public final class OwnedPacks {
     private static void refresh() throws IOException, JSONException {
         Template t = template;
         if (t == null) {
-            Log.w(TAG, "No DCCon list request seen yet");
+            Log.w(TAG, "No DCCon tab request seen yet");
             return;
         }
 
         restoreIfPending(t);
 
         JSONObject setting = post(t, "setting", null);
-        List<String> active = ids(setting.optJSONArray("use_list"));
+        JSONArray activeList = setting.optJSONArray("use_list");
         JSONArray inactiveList = setting.optJSONArray("unuse_list");
-        if (active.isEmpty()) throw new IOException("Owned DCCon list is empty: " + setting);
+        if (ids(activeList).isEmpty()) throw new IOException("Owned DCCon list is empty: " + setting);
 
         JSONObject cache = readCache();
         rememberActive(cache);
 
-        List<String> missing = new ArrayList<>();
-        for (String id : ids(inactiveList)) if (!cache.has(id)) missing.add(id);
-        if (!missing.isEmpty()) {
-            Log.i(TAG, "Looking up DCCon numbers for " + missing.size() + " switched-off packs");
-            lookUp(t, active, missing, cache);
+        List<JSONObject> owned = new ArrayList<>();
+        addAll(owned, activeList);
+        addAll(owned, inactiveList);
+        int fetched = 0;
+        for (JSONObject p : owned) {
+            String id = p.optString("package_idx");
+            if (id.isEmpty() || cache.has(id)) continue;
+            cache.put(id, packJson(p.optString("title"), p.optString("img"), fetchPack(t, id)));
+            // Save as we go, so an interrupted first run doesn't start over.
+            if (++fetched % 20 == 0) writeCache(cache);
         }
+        if (fetched > 0) Log.i(TAG, "Fetched the DCCons of " + fetched + " packs");
         writeCache(cache);
-        publish(inactiveList, cache);
+        publish(owned, cache);
     }
 
     /**
@@ -191,25 +193,37 @@ public final class OwnedPacks {
     }
 
     /**
-     * Switches the missing packs on in batches, reads their DCCons, and puts the user's selection back.
+     * The DCCons of one owned pack, from api/dccon/tab-item: {"list": [[{detail_idx, package_idx, title, img}]]}.
+     * A pack the server returns nothing for (expired, for example) is cached empty so it isn't fetched again.
      */
-    private static void lookUp(Template t, List<String> selection, List<String> missing, JSONObject cache)
-            throws IOException, JSONException {
-        // Written synchronously before the first change, so a crash or kill mid-way is undone on the next run.
-        if (!prefs.edit().putString(PREF_RESTORE, new JSONArray(selection).toString()).commit()) {
-            throw new IOException("Could not save the DCCon selection before changing it");
-        }
-        try {
-            for (int start = 0; start < missing.size(); start += MAX_ACTIVE) {
-                List<String> batch = missing.subList(start, Math.min(missing.size(), start + MAX_ACTIVE));
-                save(t, batch);
-                readActiveList(t, new HashSet<>(batch), cache);
+    private static JSONArray fetchPack(Template t, String pack) throws IOException, JSONException {
+        HttpUrl url = t.tabItem.newBuilder().addQueryParameter("package_idx", pack).build();
+        JSONObject json = new JSONObject(call(new Request.Builder().url(url).headers(t.headers)
+                .post(new FormBody.Builder().build()).build(), "tab-item " + pack));
+        JSONArray out = new JSONArray();
+        JSONArray lists = json.optJSONArray("list");
+        for (int i = 0; lists != null && i < lists.length(); i++) {
+            JSONArray icons = lists.optJSONArray(i);
+            for (int j = 0; icons != null && j < icons.length(); j++) {
+                JSONObject d = icons.getJSONObject(j);
+                if (!pack.equals(d.optString("package_idx"))) continue;
+                out.put(dcconJson(d.optLong("detail_idx"), d.optString("title"), d.optString("img")));
             }
-        } finally {
-            restore(t, selection);
+        }
+        return out;
+    }
+
+    private static void addAll(List<JSONObject> out, JSONArray list) {
+        for (int i = 0; list != null && i < list.length(); i++) {
+            JSONObject p = list.optJSONObject(i);
+            if (p != null) out.add(p);
         }
     }
 
+    /**
+     * Finishes putting back the user's selection after a lookup by an older version of this patch (5.3.20),
+     * which switched packs on temporarily, was interrupted.
+     */
     private static void restoreIfPending(Template t) throws IOException, JSONException {
         String pending = prefs.getString(PREF_RESTORE, "");
         if (pending.isEmpty()) return;
@@ -235,55 +249,15 @@ public final class OwnedPacks {
         if (!result.optBoolean("result")) throw new IOException("setting_save failed: " + result);
     }
 
-    private static void readActiveList(Template t, Set<String> wanted, JSONObject cache)
-            throws IOException, JSONException {
-        Map<String, JSONObject> tabs = new LinkedHashMap<>();
-        Map<String, JSONArray> dccons = new LinkedHashMap<>();
-        int totalPages = 1;
-        for (int page = 1; page <= totalPages; page++) {
-            Map<String, String> fields = new LinkedHashMap<>(t.listExtras);
-            fields.put("page", String.valueOf(page));
-            JSONObject json = post(t, "list", fields);
-            if (page == 1) totalPages = Math.max(1, Math.min(json.optInt("totalpage", 1), MAX_LIST_PAGES));
-
-            JSONArray tab = json.optJSONArray("tab");
-            for (int i = 0; tab != null && i < tab.length(); i++) {
-                JSONObject p = tab.getJSONObject(i);
-                tabs.put(p.optString("package_idx"), p);
-            }
-            JSONArray lists = json.optJSONArray("list");
-            for (int i = 0; lists != null && i < lists.length(); i++) {
-                JSONArray icons = lists.optJSONArray(i);
-                for (int j = 0; icons != null && j < icons.length(); j++) {
-                    JSONObject d = icons.getJSONObject(j);
-                    String pack = d.optString("package_idx");
-                    if (!wanted.contains(pack)) continue;
-                    JSONArray list = dccons.get(pack);
-                    if (list == null) dccons.put(pack, list = new JSONArray());
-                    list.put(dcconJson(d.optLong("detail_idx"), d.optString("title"), d.optString("img")));
-                }
-            }
-        }
-        for (String pack : wanted) {
-            JSONObject tab = tabs.get(pack);
-            JSONArray list = dccons.get(pack);
-            // A pack the list doesn't return (expired, for example) is cached empty so it isn't looked up again.
-            cache.put(pack, packJson(tab == null ? "" : tab.optString("title"),
-                    tab == null ? "" : tab.optString("img"), list == null ? new JSONArray() : list));
-        }
-        Log.i(TAG, "Read " + dccons.size() + " of " + wanted.size() + " packs from " + totalPages + " list pages");
-    }
-
     /**
-     * Hands the switched-off packs to the catalog, in the server's order, with titles from the setting list.
-     * @param inactiveList The server's unuse_list, or null to use every cached pack that isn't active.
+     * Hands the cached packs to the catalog, in the server's order (active packs first).
+     * @param owned The server's owned packs, or null to use every cached pack.
      */
-    private static void publish(JSONArray inactiveList, JSONObject cache) throws JSONException {
+    private static void publish(List<JSONObject> owned, JSONObject cache) throws JSONException {
         List<String> order = new ArrayList<>();
         Map<String, JSONObject> info = new LinkedHashMap<>();
-        if (inactiveList != null) {
-            for (int i = 0; i < inactiveList.length(); i++) {
-                JSONObject p = inactiveList.getJSONObject(i);
+        if (owned != null) {
+            for (JSONObject p : owned) {
                 order.add(p.optString("package_idx"));
                 info.put(p.optString("package_idx"), p);
             }
@@ -311,9 +285,10 @@ public final class OwnedPacks {
                 dccons.add(new Catalog.Dccon(DcconSearchPatch.newIcon(detail, pack, alt, img), pack, detail, alt, img));
             }
         }
-        Catalog.setInactive(packs, dccons);
-        if (inactiveList != null) NextcloudSync.exportCatalogAsync();
-        Log.i(TAG, packs.size() + " switched-off packs, " + dccons.size() + " DCCons searchable");
+        Catalog.setCached(packs, dccons);
+        if (owned != null) NextcloudSync.exportCatalogAsync();
+        Log.i(TAG, packs.size() + " owned packs cached, " + dccons.size() + " DCCons; "
+                + Catalog.dccons().size() + " searchable");
     }
 
     // region HTTP
@@ -324,23 +299,22 @@ public final class OwnedPacks {
         form.add("type", type);
         if (fields != null) for (Map.Entry<String, String> e : fields.entrySet()) form.add(e.getKey(), e.getValue());
 
-        Request request = new Request.Builder().url(t.url).headers(t.headers).post(form.build()).build();
-        try (Response response = CLIENT.newCall(request).execute()) {
-            if (!response.isSuccessful()) throw new IOException("dccon.php " + type + ": HTTP " + response.code());
-            ResponseBody body = response.body();
-            String text = body == null ? "" : body.string().trim();
-            // Some answers are wrapped in an array: [{"result":true,"cause":"success"}]
-            if (text.startsWith("[")) {
-                JSONArray array = new JSONArray(text);
-                return array.length() == 0 ? new JSONObject() : array.getJSONObject(0);
-            }
-            return new JSONObject(text);
+        String text = call(new Request.Builder().url(t.dcconApi).headers(t.headers).post(form.build()).build(),
+                "dccon.php " + type);
+        // Some answers are wrapped in an array: [{"result":true,"cause":"success"}]
+        if (text.startsWith("[")) {
+            JSONArray array = new JSONArray(text);
+            return array.length() == 0 ? new JSONObject() : array.getJSONObject(0);
         }
+        return new JSONObject(text);
     }
 
-    private static String value(FormBody form, String name) {
-        for (int i = 0; i < form.size(); i++) if (form.name(i).equals(name)) return form.value(i);
-        return null;
+    private static String call(Request request, String what) throws IOException {
+        try (Response response = CLIENT.newCall(request).execute()) {
+            if (!response.isSuccessful()) throw new IOException(what + ": HTTP " + response.code());
+            ResponseBody body = response.body();
+            return body == null ? "" : body.string().trim();
+        }
     }
 
     // endregion

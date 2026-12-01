@@ -104,7 +104,7 @@ val dcconSearchPatch = bytecodePatch(
         "Owned packs switched off in 디시콘 설정 are searchable and sendable too.",
 ) {
     compatibleWith(COMPATIBILITY_DC_INSIDE)
-    // The list-loading patch's interceptor hook lets search reach switched-off packs.
+    // The list-loading patch's API interceptor hook gives search the auth it needs to fetch every owned pack.
     dependsOn(addExtensionPatch, dcconSearchResourcesPatch, fixDcconListLoadingPatch)
 
     execute {
@@ -121,15 +121,26 @@ val dcconSearchPatch = bytecodePatch(
         val (packageId, packageTitle, packageImage) = DcconPackageToStringFingerprint.method
             .toStringFields(listOf("J", "Ljava/lang/String;", "Ljava/lang/String;"))
 
-        val coreDataType = CoreDcconDataConstructorFingerprint.method.definingClass
-        val (packageListField, iconListField) = CoreDcconDataConstructorFingerprint.method.listFields()
+        // The list response handler reads the DCCon lists first and returns the packs last.
+        val listHandler = DcconListResponseFingerprint.method
+        val responseType = listHandler.parameterTypes[0].toString()
+        val responseListGetters = listHandler.instructions
+            .mapNotNull { it.getReference<MethodReference>() }
+            .filter { it.definingClass == responseType && it.parameterTypes.isEmpty() && it.returnType == "Ljava/util/List;" }
+            .distinct()
+        if (responseListGetters.size != 2) {
+            throw PatchException("Unexpected DCCon list response getters: $responseListGetters")
+        }
+        val (iconListGetter, packageListGetter) = responseListGetters
 
         // The extension reads these fields directly, and ART refuses access to private fields from another class.
-        listOf(iconDetail, iconPackage, iconTitle, iconImage, packageId, packageTitle, packageImage, packageListField, iconListField)
+        listOf(iconDetail, iconPackage, iconTitle, iconImage, packageId, packageTitle, packageImage)
             .forEach { makePublic(it) }
+        // newIcon sets the image after construction, and ART refuses writes to final fields from another class.
+        makePublic(iconImage, removeFinal = true)
 
-        extension.replaceBody("packageList", 2, getObject(coreDataType, packageListField))
-        extension.replaceBody("iconList", 2, getObject(coreDataType, iconListField))
+        extension.replaceBody("packageList", 2, callGetter(responseType, packageListGetter))
+        extension.replaceBody("iconList", 2, callGetter(responseType, iconListGetter))
         extension.replaceBody("packageId", 3, getWide(packageType, packageId))
         extension.replaceBody("packageTitle", 2, getObject(packageType, packageTitle))
         extension.replaceBody("packageImage", 2, getObject(packageType, packageImage))
@@ -140,35 +151,24 @@ val dcconSearchPatch = bytecodePatch(
 
         // endregion
 
-        // region Image loading: expose the picker's private tab icon loader.
+        // region Image loading: expose the picker's tab icon loader.
 
         val pickerClass = DcconPickerLoadImageFingerprint.classDef
         val loadImage = DcconPickerLoadImageFingerprint.method
-        pickerClass.methods.add(
-            ImmutableMethod(
-                pickerClass.type,
-                LOAD_IMAGE_HELPER,
-                listOf(
-                    ImmutableMethodParameter(pickerClass.type, null, null),
-                    ImmutableMethodParameter("Landroid/widget/ImageView;", null, null),
-                    ImmutableMethodParameter("Ljava/lang/String;", null, null),
-                ),
-                "V",
-                AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
-                null,
-                null,
-                MutableMethodImplementation(3),
-            ).toMutable().apply {
-                addInstructions(
-                    0,
-                    """
-                        invoke-direct {p0, p1, p2}, ${loadImage.smaliReference}
-                        return-void
-                    """.trimIndent(),
-                )
-            }
+        val callLoadImage = if (AccessFlags.STATIC.isSet(loadImage.accessFlags)) {
+            "invoke-static {p1, p2}, ${loadImage.smaliReference}"
+        } else {
+            "invoke-direct {p0, p1, p2}, ${loadImage.smaliReference}"
+        }
+        pickerClass.addStaticHelper(
+            LOAD_IMAGE_HELPER,
+            listOf("Landroid/widget/ImageView;", "Ljava/lang/String;"),
+            "V",
+            """
+                $callLoadImage
+                return-void
+            """.trimIndent(),
         )
-
         extension.replaceBody(
             "loadImage",
             3,
@@ -181,21 +181,33 @@ val dcconSearchPatch = bytecodePatch(
 
         // endregion
 
-        // region Selecting a DCCon: call the picker's own select method, as a grid tap (or long-press) does.
+        // region Selecting a DCCon: hand the picker the same pick event (dccon, isLongPress) as a grid tap or long-press.
 
         val selectMethod = DcconPickerSelectFingerprint.method
-        if (selectMethod.parameterTypes.first().toString() != iconType) {
-            throw PatchException("Unexpected DCCon picker select method ${selectMethod.smaliReference}")
-        }
+        val eventType = selectMethod.parameterTypes[1].toString()
+        val eventClass = mutableClassDefBy(eventType)
+        val eventConstructor = eventClass.methods.singleOrNull {
+            it.name == "<init>" && it.parameterTypes.map { type -> type.toString() } == listOf(iconType, "Z")
+        } ?: throw PatchException("Could not find the DCCon pick event constructor in $eventType")
+        val eventIcon = eventClass.methods.singleOrNull {
+            it.parameterTypes.isEmpty() && it.returnType == iconType
+        } ?: throw PatchException("Could not find the DCCon getter in $eventType")
+        val eventLongPress = eventClass.methods.singleOrNull {
+            it.parameterTypes.isEmpty() && it.returnType == "Z" && !AccessFlags.STATIC.isSet(it.accessFlags)
+        } ?: throw PatchException("Could not find the long-press getter in $eventType")
+
         pickerClass.addStaticHelper(
             SELECT_HELPER,
             listOf("Ljava/lang/Object;", "Z"),
             "V",
             """
+                new-instance v0, $eventType
                 check-cast p1, $iconType
-                invoke-direct {p0, p1, p2}, ${selectMethod.smaliReference}
+                invoke-direct {v0, p1, p2}, ${eventConstructor.smaliReference}
+                invoke-static {p0, v0}, ${selectMethod.smaliReference}
                 return-void
             """.trimIndent(),
+            registers = 4,
         )
         extension.replaceBody(
             "selectIcon",
@@ -241,37 +253,39 @@ val dcconSearchPatch = bytecodePatch(
 
         // endregion
 
-        // region Creating a DCCon object for a switched-off pack: DcConIcon(detail, package, title, image, fav).
+        // region Creating a DCCon object for a switched-off pack: DcConIcon(detail, defaultsMask, title, package).
 
         val iconConstructor = mutableClassDefBy(iconType).methods.singleOrNull {
             it.name == "<init>" &&
-                it.parameterTypes.map { type -> type.toString() } ==
-                listOf("J", "J", "Ljava/lang/String;", "Ljava/lang/String;", "I")
+                it.parameterTypes.map { type -> type.toString() } == listOf("J", "I", "Ljava/lang/String;", "J")
         } ?: throw PatchException("Could not find the DCCon icon constructor in $iconType")
-        if (iconConstructor.accessFlags and AccessFlags.PUBLIC.value == 0) {
+        if (!AccessFlags.PUBLIC.isSet(iconConstructor.accessFlags)) {
             iconConstructor.accessFlags = iconConstructor.accessFlags and
                 (AccessFlags.PRIVATE.value or AccessFlags.PROTECTED.value).inv() or AccessFlags.PUBLIC.value
         }
         // The constructor's fields must match the toString order the bridges above read.
         val constructorFields = iconConstructor.instructions
-            .filter { it.opcode == Opcode.IPUT_WIDE }
+            .filter { it.opcode == Opcode.IPUT_WIDE || it.opcode == Opcode.IPUT_OBJECT }
             .mapNotNull { it.getReference<FieldReference>() }
-        if (constructorFields.map { it.name } != listOf(iconDetail.name, iconPackage.name)) {
+            .filter { it.definingClass == iconType }
+            .map { it.name }
+        if (constructorFields.take(3) != listOf(iconDetail.name, iconPackage.name, iconTitle.name)) {
             throw PatchException("Unexpected DCCon icon constructor field order: $constructorFields")
         }
 
-        // 8 locals for invoke-direct/range, then the parameters (detail J, package J, title, image).
+        // 7 locals for invoke-direct/range, then the parameters (detail J, package J, title, image).
+        // A defaults mask of 0 keeps every argument; the constructor leaves the image empty, so it is set afterwards.
         extension.replaceBody(
             "newIcon",
-            14,
+            13,
             """
                 new-instance v0, $iconType
                 move-wide v1, p0
-                move-wide v3, p2
-                move-object v5, p4
-                move-object v6, p5
-                const/4 v7, 0x0
-                invoke-direct/range {v0 .. v7}, $iconType-><init>(JJLjava/lang/String;Ljava/lang/String;I)V
+                const/4 v3, 0x0
+                move-object v4, p4
+                move-wide v5, p2
+                invoke-direct/range {v0 .. v6}, ${iconConstructor.smaliReference}
+                iput-object p5, v0, ${iconImage.smaliReference}
                 return-object v0
             """.trimIndent(),
         )
@@ -290,44 +304,62 @@ val dcconSearchPatch = bytecodePatch(
 
             addInstruction(
                 insertIndex,
-                "invoke-static {p0}, $EXTENSION_CLASS->onPickerCreated(Landroid/view/View;)V",
+                // Range form: the constructor has more than 16 registers, so p0 may not fit a plain invoke.
+                "invoke-static/range {p0 .. p0}, $EXTENSION_CLASS->onPickerCreated(Landroid/view/View;)V",
             )
         }
 
-        DcconPagerAdapterSetDataFingerprint.method.addInstruction(
+        // Every owned DCCon list the app receives, from the server or its cache.
+        listHandler.addInstruction(
             0,
-            "invoke-static {p1}, $EXTENSION_CLASS->onDcconData(Ljava/lang/Object;)V",
+            "invoke-static {p0}, $EXTENSION_CLASS->onDcconData(Ljava/lang/Object;)V",
         )
 
         // A long-press can open the tag editor instead of queuing a 더블콘, depending on the setting.
-        selectMethod.addInstructionsWithLabels(
-            0,
-            """
-                invoke-static {p0, p1, p2}, $EXTENSION_CLASS->onIconSelected(Landroid/view/View;Ljava/lang/Object;Z)Z
-                move-result v0
-                if-eqz v0, :original
-                return-void
-                :original
-                nop
-            """.trimIndent(),
-        )
+        selectMethod.apply {
+            val locals = implementation!!.registerCount - 2
+            if (locals < 2) throw PatchException("Not enough registers in ${selectMethod.smaliReference}")
+            addInstructionsWithLabels(
+                0,
+                """
+                    invoke-virtual {p1}, ${eventIcon.smaliReference}
+                    move-result-object v0
+                    invoke-virtual {p1}, ${eventLongPress.smaliReference}
+                    move-result v1
+                    invoke-static {p0, v0, v1}, $EXTENSION_CLASS->onIconSelected(Landroid/view/View;Ljava/lang/Object;Z)Z
+                    move-result v0
+                    if-eqz v0, :original
+                    return-void
+                    :original
+                    nop
+                """.trimIndent(),
+            )
+        }
 
         // endregion
     }
 }
 
-private fun BytecodePatchContext.makePublic(reference: FieldReference) {
+private fun BytecodePatchContext.makePublic(reference: FieldReference, removeFinal: Boolean = false) {
     val field = mutableClassDefBy(reference.definingClass).fields.singleOrNull { it.name == reference.name }
         ?: throw PatchException("Could not find field ${reference.smaliReference}")
-    field.accessFlags = field.accessFlags and
-        (AccessFlags.PRIVATE.value or AccessFlags.PROTECTED.value).inv() or
-        AccessFlags.PUBLIC.value
+    val removed = AccessFlags.PRIVATE.value or AccessFlags.PROTECTED.value or
+        if (removeFinal) AccessFlags.FINAL.value else 0
+    field.accessFlags = field.accessFlags and removed.inv() or AccessFlags.PUBLIC.value
 }
 
 private fun getObject(type: String, field: FieldReference) =
     """
         check-cast p0, $type
         iget-object v0, p0, ${field.smaliReference}
+        return-object v0
+    """.trimIndent()
+
+private fun callGetter(type: String, getter: MethodReference) =
+    """
+        check-cast p0, $type
+        invoke-virtual {p0}, ${getter.smaliReference}
+        move-result-object v0
         return-object v0
     """.trimIndent()
 
@@ -401,17 +433,4 @@ private fun Method.toStringFields(expectedTypes: List<String>): List<FieldRefere
         throw PatchException("Unexpected field layout in $definingClass: ${fields.map { it.type }}")
     }
     return fields.take(expectedTypes.size)
-}
-
-/**
- * The two List fields a constructor stores, in the order they are assigned.
- */
-private fun Method.listFields(): List<FieldReference> {
-    val fields = implementation!!.instructions
-        .filter { it.opcode == Opcode.IPUT_OBJECT }
-        .mapNotNull { it.getReference<FieldReference>() }
-        .filter { it.definingClass == definingClass && it.type == "Ljava/util/List;" }
-
-    if (fields.size != 2) throw PatchException("Unexpected list fields in $definingClass: $fields")
-    return fields
 }

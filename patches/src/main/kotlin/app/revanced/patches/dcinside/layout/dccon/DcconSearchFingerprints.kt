@@ -1,11 +1,12 @@
 package app.revanced.patches.dcinside.layout.dccon
 
 import app.morphe.patcher.Fingerprint
+import app.morphe.patcher.patch.classDefByOrNull
 import com.android.tools.smali.dexlib2.AccessFlags
 
 internal const val DCCON_PICKER_CLASS = "Lcom/dcinside/app/view/dccon/DcConPickerView;"
 
-// Kotlin data class toString of the DCCon model: "DcConIcon(detailIndex=…, packageIndex=…, title=…, imageUrl=…, fav=…)"
+// Kotlin data class toString of the DCCon model: "DcConIcon(detailIndex=…, packageIndex=…, title=…, imageUrl=…, …)"
 internal object DcconIconToStringFingerprint : Fingerprint(
     name = "toString",
     parameters = listOf(),
@@ -21,12 +22,28 @@ internal object DcconPackageToStringFingerprint : Fingerprint(
     strings = listOf("DcConPackage(packageIndex="),
 )
 
-// CoreDcconData(packageList: List<DcConPackage>, iconList: List<List<DcConIcon>>)
-internal object CoreDcconDataConstructorFingerprint : Fingerprint(
-    name = "<init>",
-    parameters = listOf("Ljava/util/List;", "Ljava/util/List;"),
-    returnType = "V",
-    strings = listOf("packageList", "iconList"),
+// DcconListUtil reads the last selected picker tab from the preferences.
+internal object DcconListUtilFingerprint : Fingerprint(
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.STATIC, AccessFlags.FINAL),
+    parameters = listOf(),
+    strings = listOf("lastSelectedTab"),
+)
+
+/**
+ * DcconListUtil's handler for the owned DCCon list response (type=list), which files each pack's DCCons in the
+ * per-pack cache and returns the packs: static List f(DcconListResponse).
+ * The response holds the DCCon lists and the packs as its only two List fields, next to the hasFav flag.
+ */
+internal object DcconListResponseFingerprint : Fingerprint(
+    definingClass = DcconListUtilFingerprint.originalClassDef.type,
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.STATIC, AccessFlags.FINAL),
+    parameters = listOf("L"),
+    returnType = "Ljava/util/List;",
+    custom = { method, _ ->
+        classDefByOrNull(method.parameterTypes[0].toString())?.fields?.let { fields ->
+            fields.count { it.type == "Ljava/util/List;" } == 2 && fields.any { it.type == "Z" }
+        } == true
+    },
 )
 
 internal object DcconPickerConstructorFingerprint : Fingerprint(
@@ -36,27 +53,18 @@ internal object DcconPickerConstructorFingerprint : Fingerprint(
     returnType = "V",
 )
 
-// DcconPagerAdapter.setData(dcconData: CoreDcconData, favoriteData: List)
-internal object DcconPagerAdapterSetDataFingerprint : Fingerprint(
-    definingClass = "Lcom/dcinside/app/view/dccon/",
-    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.FINAL),
-    parameters = listOf("L", "Ljava/util/List;"),
-    returnType = "V",
-    strings = listOf("dcconData", "favoriteData"),
-)
-
 // Loads a tab icon into an ImageView with the app's image loader.
 internal object DcconPickerLoadImageFingerprint : Fingerprint(
     definingClass = DCCON_PICKER_CLASS,
-    accessFlags = listOf(AccessFlags.PRIVATE, AccessFlags.FINAL),
     parameters = listOf("Landroid/widget/ImageView;", "Ljava/lang/String;"),
     returnType = "V",
 )
 
-// Handles a picked DCCon (dccon, isLongPress).
+// Handles a pick event (dccon, isLongPress) from the picker grid: static void f(DcConPickerView, PickEvent).
 internal object DcconPickerSelectFingerprint : Fingerprint(
     definingClass = DCCON_PICKER_CLASS,
-    accessFlags = listOf(AccessFlags.PRIVATE, AccessFlags.FINAL),
-    parameters = listOf("L", "Z"),
+    accessFlags = listOf(AccessFlags.PUBLIC, AccessFlags.STATIC, AccessFlags.FINAL),
+    parameters = listOf(DCCON_PICKER_CLASS, "L"),
     returnType = "V",
+    strings = listOf("dccon_doublecon_enable"),
 )

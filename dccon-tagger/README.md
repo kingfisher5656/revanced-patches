@@ -69,15 +69,15 @@ The phone reads your pack list itself, so search works right away by sticker tit
 
 ### 4. Phone: the DCInside app (optional, instead of Firefox)
 
-The Morphe patches (the `morphe-patches` folder next to this README, or the root of the GitHub repository) add the same search to the DCInside Android app (version 5.3.20) with a Morphe patch called **DCCon search**. It reads the same Nextcloud folder, so the PC tagger and edits from Firefox show up in the app too.
+The Morphe patches (the `morphe-patches` folder next to this README, or the root of the GitHub repository) add the same search to the DCInside Android app (version 5.3.30) with a Morphe patch called **DCCon search**. It reads the same Nextcloud folder, so the PC tagger and edits from Firefox show up in the app too.
 
 1. Build the patch bundle (once per change). You need a GitHub token, because Morphe's libraries are hosted on GitHub Packages:
    - On GitHub: Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate. Tick only `read:packages`.
    - Add two lines to `~/.gradle/gradle.properties`: `gpr.user=<your GitHub username>` and `gpr.key=<the token>`.
    - Install the Android SDK (Android Studio does this), then in the patches folder run `./gradlew :patches:buildAndroid`. The bundle is `patches/build/libs/patches-*.mpp`.
-2. Patch the APK with [Morphe Desktop](https://github.com/MorpheApp/morphe-desktop) on the Mac, or copy the `.mpp` to the phone and add it in Morphe Manager. Select the DCInside 5.3.20 APK (not included in the repository). Keep **Spoof Signature** selected; the app refuses to work without it. If you own many DCCon packs (around 90 or more), also select **Fix DCCon list loading**: without it the picker spins and then says 사용 가능한 디시콘이 없습니다. The app asks the server for the whole pack list at once; with that many packs the server gives up after 30 seconds and sends back an empty list. The patch loads the list one page at a time instead (about 4 seconds for 99 packs). **Raise DCCon pack limit** lets you turn on up to 150 packs in 디시콘 설정 instead of 100 (150 is the most the server accepts). Choose any other DCInside patches you like.
+2. Patch the APK with [Morphe Desktop](https://github.com/MorpheApp/morphe-desktop) on the Mac, or copy the `.mpp` to the phone and add it in Morphe Manager. Select the DCInside 5.3.30 XAPK (not included in the repository). Keep **Spoof Signature** selected; the app refuses to work without it. **Raise DCCon pack limit** lets you turn on up to 150 packs in 디시콘 설정 instead of 100 (150 is the most the server accepts). Choose any other DCInside patches you like.
 
-   To patch on the Mac without Morphe Manager (for testing), run `./gradlew :patches:patchApk --args="<apk> <patches.mpp> <output.apk> <keystore> - Morphe Morphe"` in the patches folder. It applies the default patch selection and signs with a Morphe Manager keystore exported from the phone, so `adb install -r` updates the installed app in place. The `-` is the keystore's empty store password; `Morphe`/`Morphe` are Manager's default alias and key password.
+   To patch on the Mac without Morphe Manager (for testing), run `./gradlew :patches:patchApk --args="<apk or xapk> <patches.mpp> <output.apk> <keystore> - Morphe Morphe"` in the patches folder. It merges an XAPK into one APK first, as Manager does, then applies the default patch selection and signs with a Morphe Manager keystore exported from the phone, so `adb install -r` updates the installed app in place. The `-` is the keystore's empty store password; `Morphe`/`Morphe` are Manager's default alias and key password.
 3. Uninstall the Play Store DCInside app (signatures differ), install the patched APK and log in.
 
 Using it in the app:
@@ -89,13 +89,13 @@ Using it in the app:
   - **더블콘 (왼쪽 콘)** queues it as the left half of a 더블콘, like the app's own long-press (default in the grid). From search, the sheet closes and the app shows the queued DCCon. Open 🔍 again and search for the right half: the queued DCCon stays, shown at the top of the sheet. Tap the right DCCon and both are sent together. ✕ on the app's preview cancels it.
 - ⚙ at the bottom right holds the Nextcloud settings. Enter the same address, username and app password as on the PC, tap **연결 확인 + 지금 동기화**, then **저장**.
 - With an empty search box you see recently used DCCons, including ones picked from the normal grid.
-- Search covers every pack you own, including packs switched off in 디시콘 설정, and you can send DCCons from them. The first time the picker opens, the app looks up the switched-off packs in the background: it turns them on in groups of up to 150 for a few seconds, reads their DCCons, and puts your own selection back (about 10 seconds for 223 packs). If the app is closed in the middle, it puts your selection back the next time the picker opens. Each pack is looked up only once.
+- Search covers every pack you own, including packs switched off in 디시콘 설정, and you can send DCCons from them. The app itself only loads the DCCons of the tabs you open, so the first time the picker opens, the patch fetches the DCCons of every owned pack in the background, one pack at a time (about 100 ms each). Each pack is fetched only once, and new packs are picked up the next time the picker opens.
 
 ### 5. Tagging with an AI agent (optional, instead of the PC tagger)
 
 Claude Code, Codex or a similar agent can tag your DCCons by looking at them, on a Mac that syncs the Nextcloud folder with the Nextcloud desktop app. It writes the same `p_<pack>.json` files as the PC tagger, so both can be used, and your manual edits still win.
 
-1. In the DCInside app, set up Nextcloud in DCCon search (⚙) as in step 4, then open the DCCon picker once. The app uploads `catalog.json`, the list of every DCCon you own (switched-off packs included, once they've been looked up), and uploads it again whenever the list changes.
+1. In the DCInside app, set up Nextcloud in DCCon search (⚙) as in step 4, then open the DCCon picker once. The app uploads `catalog.json`, the list of every DCCon you own (switched-off packs included, once they've been fetched), and uploads it again whenever the list changes.
 2. Open this folder in Claude Code and ask it to tag your DCCons (for example "디시콘 200개 태그해 줘"). It uses the `tag-dccons` skill. In Codex, `AGENTS.md` points it to the same instructions.
 3. The agent works in batches: `tools/agent-tagger/dct.py next` draws 16 untagged DCCons into one numbered image, the agent tags them, and `dct.py submit` saves the tags. `python3 tools/agent-tagger/dct.py status` shows the progress at any time.
 

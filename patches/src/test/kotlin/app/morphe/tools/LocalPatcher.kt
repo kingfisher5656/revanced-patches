@@ -2,6 +2,7 @@ package app.morphe.tools
 
 import app.morphe.patcher.Patcher
 import app.morphe.patcher.PatcherConfig
+import app.morphe.patcher.apk.ApkMerger
 import app.morphe.patcher.apk.ApkUtils
 import app.morphe.patcher.patch.Patch
 import app.morphe.patcher.patch.loadPatchesFromJar
@@ -19,7 +20,7 @@ import kotlin.system.exitProcess
 fun main(args: Array<String>) {
     // "-" stands for an empty argument, which Gradle's --args cannot pass.
     val positional = args.filterNot { it.startsWith("--") }.map { if (it == "-") "" else it }
-    val apk = File(positional[0])
+    val input = File(positional[0])
     val patchesFile = File(positional[1])
     val output = File(positional[2])
     val exclude = args.firstOrNull { it.startsWith("--exclude=") }
@@ -36,6 +37,15 @@ fun main(args: Array<String>) {
     if ("--list" in args) return
 
     val workDir = File(output.parentFile, "patcher-tmp").apply { deleteRecursively() }
+    // Split bundles (.xapk, .apks, .apkm) are merged into one APK first, as Morphe Manager does.
+    val apk = if (input.extension.lowercase() in setOf("xapk", "apks", "apkm")) {
+        File(output.parentFile, output.nameWithoutExtension + "-merged.apk").also {
+            println("Merging ${input.name} ...")
+            ApkMerger().merge(input, it)
+        }
+    } else {
+        input
+    }
     var failed = false
     Patcher(PatcherConfig(apk, workDir)).use { patcher ->
         patcher += selected

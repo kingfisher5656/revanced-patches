@@ -7,9 +7,11 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The DCCons the user owns: the active packs as last loaded by the app's DCCon picker,
@@ -77,8 +79,11 @@ public final class Catalog {
         rebuild();
     }
 
-    /** Owned packs that are switched off, with DCCons the app can still send. */
-    public static synchronized void setInactive(List<Pack> newPacks, List<Dccon> newDccons) {
+    /**
+     * Owned packs and DCCons known from {@link OwnedPacks}' cache: switched-off packs, and active packs whose DCCons
+     * the picker hasn't loaded (5.3.30 loads them one tab at a time).
+     */
+    public static synchronized void setCached(List<Pack> newPacks, List<Dccon> newDccons) {
         inactivePacks = new ArrayList<>(newPacks);
         inactiveDccons = new ArrayList<>(newDccons);
         rebuild();
@@ -97,15 +102,17 @@ public final class Catalog {
         Map<Long, Pack> byId = new HashMap<>();
         List<Pack> allPacks = new ArrayList<>(activePacks);
         List<Dccon> allDccons = new ArrayList<>(activeDccons);
+        Set<Long> loaded = new HashSet<>();
+        for (Dccon d : activeDccons) loaded.add(d.pack);
         for (Pack p : activePacks) byId.put(p.id, p);
         for (Pack p : inactivePacks) {
-            if (byId.containsKey(p.id)) continue;  // Switched on since the last refresh.
+            if (byId.containsKey(p.id)) continue;  // Active: the picker's own entry wins.
             byId.put(p.id, p);
             allPacks.add(p);
         }
         for (Dccon d : inactiveDccons) {
-            Pack p = byId.get(d.pack);
-            if (p != null && !p.active) allDccons.add(d);
+            // Cached DCCons fill in every pack the picker didn't deliver DCCons for, active or not.
+            if (byId.containsKey(d.pack) && !loaded.contains(d.pack)) allDccons.add(d);
         }
         packs = Collections.unmodifiableList(allPacks);
         dccons = Collections.unmodifiableList(allDccons);

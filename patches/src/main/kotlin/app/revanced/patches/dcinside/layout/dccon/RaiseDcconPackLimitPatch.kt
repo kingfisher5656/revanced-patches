@@ -25,7 +25,7 @@ internal object DcconMaxCountFingerprint : Fingerprint(
 val raiseDcconPackLimitPatch = bytecodePatch(
     name = "Raise DCCon pack limit",
     description = "Lets you turn on up to $DCCON_PACK_LIMIT DCCon packs in 디시콘 설정 instead of 100. " +
-        "$DCCON_PACK_LIMIT is the most the server accepts. Select Fix DCCon list loading too, or the picker can't load that many.",
+        "$DCCON_PACK_LIMIT is the most the server accepts.",
 ) {
     compatibleWith(COMPATIBILITY_DC_INSIDE)
 

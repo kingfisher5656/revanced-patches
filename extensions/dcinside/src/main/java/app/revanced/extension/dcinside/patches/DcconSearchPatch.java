@@ -21,7 +21,7 @@ import app.revanced.extension.dcinside.helper.ResourceHelper;
  * DCCon search with AI tags (the app side of the DCCon Tagger userscript).
  * <p>
  * The patch calls {@link #onPickerCreated} from the DCCon picker constructor,
- * {@link #onDcconData} whenever the picker receives the owned DCCon list and
+ * {@link #onDcconData} whenever the app receives the owned DCCon list and
  * {@link #onIconSelected} when a DCCon is tapped or long-pressed, and {@link #onQueuedChanged} when the picker's
  * queued 더블콘 half changes.
  * The bridge methods at the bottom are rewritten during patching to read the app's obfuscated classes.
@@ -60,13 +60,19 @@ public final class DcconSearchPatch {
             if (button != null) {
                 button.setOnClickListener(v -> SearchDialog.show(picker));
             }
+            // The app can load the DCCon list before any picker exists, while these were not set up yet.
+            if (!Catalog.packs().isEmpty()) {
+                NextcloudSync.exportCatalogAsync();
+                OwnedPacks.refreshAsync();
+            }
         } catch (Throwable ex) {
             Log.e(TAG, "onPickerCreated failure", ex);
         }
     }
 
     /**
-     * Injection point: the picker pager adapter receives the owned packages and their DCCons.
+     * Injection point: the app received the owned DCCon list (packs and their DCCons), from the server or its cache.
+     * Runs on a background thread.
      */
     public static void onDcconData(Object coreData) {
         try {
@@ -165,10 +171,12 @@ public final class DcconSearchPatch {
 
     // region Bridges. Bodies are replaced during patching.
 
+    /** The packs of an owned DCCon list response. */
     public static List<?> packageList(Object coreData) {
         return null;
     }
 
+    /** The DCCons of an owned DCCon list response, one list per pack. */
     public static List<?> iconList(Object coreData) {
         return null;
     }
