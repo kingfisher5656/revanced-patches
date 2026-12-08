@@ -2,6 +2,9 @@
 # A clean merge is pushed to main directly. If the merge conflicts, upstream's main is pushed to an
 # upstream-sync/<date> branch and a pull request is opened, so the conflict can be resolved on GitHub.
 #
+# This fork keeps KakaoTalk and CHZZK, which upstream removed, so upstream's release files (README, changelog and
+# patch lists) conflict on most releases. When nothing else conflicts, this fork's version of those files is kept.
+#
 # GitHub never lets the default Actions token push changes to .github/workflows. When upstream touches a
 # workflow, the push is rejected; set a SYNC_TOKEN secret (a personal access token with the repo and
 # workflow scopes) to let the sync push those too. Without it, the run fails with a note asking for a manual merge.
@@ -43,13 +46,29 @@ jobs:
             exit 0
           fi
 
+          merged=false
           if git merge --no-edit -m "chore: Merge upstream main" upstream/main; then
+            merged=true
+          else
+            release_files='^(README\.md|CHANGELOG\.md|patches-bundle\.json|patches-list\.json)$'
+            conflicts="$(git diff --name-only --diff-filter=U)"
+            if [ -n "$conflicts" ] && ! grep -qvE "$release_files" <<< "$conflicts"; then
+              echo "Only release files conflict; keeping this fork's version of:"
+              echo "$conflicts"
+              if xargs git checkout --ours -- <<< "$conflicts" && xargs git add -- <<< "$conflicts" \
+                && git commit -m "chore: Merge upstream main"; then
+                merged=true
+              fi
+            fi
+          fi
+
+          if [ "$merged" = true ]; then
             if git push origin main; then
               echo "Merged upstream changes into main."
               exit 0
             fi
             # Often because upstream changed a workflow file and no SYNC_TOKEN is set; git's output above has the reason.
-            msg="Upstream merged cleanly but the push to main was rejected (see git's message above). If upstream changed a file under .github/workflows, the default Actions token may not push it: merge locally with 'git merge upstream/main' and push, or add a SYNC_TOKEN secret with the workflow scope."
+            msg="Upstream was merged but the push to main was rejected (see git's message above). If upstream changed a file under .github/workflows, the default Actions token may not push it: merge locally with 'git merge upstream/main' (keep this fork's README, changelog and patch lists if they conflict) and push, or add a SYNC_TOKEN secret with the workflow scope."
             echo "::error title=Upstream sync needs a manual push::$msg"
             echo "$msg" >> "$GITHUB_STEP_SUMMARY"
             exit 1
@@ -69,4 +88,4 @@ jobs:
           fi
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
             --title "Merge upstream changes ($(date -u +%Y-%m-%d))" \
-            --body "Upstream's main conflicts with this fork's changes, so it could not be merged automatically. Resolve the conflicts in this pull request (or locally with \`git merge upstream/main\`), then merge it."
+            --body "Upstream's main conflicts with this fork's changes, so it could not be merged automatically. Resolve the conflicts in this pull request (or locally with \`git merge upstream/main\`), then merge it. Keep KakaoTalk and CHZZK, which upstream removed."
